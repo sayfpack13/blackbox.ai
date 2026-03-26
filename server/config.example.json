@@ -1,0 +1,6 @@
+{
+  "apiKey": "",
+  "adminPasswordHash": "",
+  "defaultModel": "blackboxai/z-ai/glm-5",
+  "apiBaseUrl": "https://api.blackbox.ai/v1"
+}
