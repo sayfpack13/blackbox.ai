@@ -5,10 +5,10 @@ import { requireApiKey } from '../middleware/auth.js';
 const router = express.Router();
 router.use(requireApiKey);
 
-// Image generation endpoint
+// Image generation endpoint - uses same /chat/completions endpoint with image models
 router.post('/generate', async (req, res) => {
   try {
-    const { prompt, model, negativePrompt, width, height, steps } = req.body;
+    const { prompt, model, negativePrompt, width, height } = req.body;
     
     if (!prompt) {
       return res.status(400).json({ error: 'Prompt required' });
@@ -18,63 +18,70 @@ router.post('/generate', async (req, res) => {
     const apiKey = req.config.apiKey;
     const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
     
-    // Prepare request
+    // Blackbox AI uses the chat completions endpoint for image generation
+    // The prompt goes in the messages array
+    const fullPrompt = negativePrompt 
+      ? `${prompt}. Avoid: ${negativePrompt}`
+      : prompt;
+    
     const requestData = {
       model: modelId,
-      prompt: prompt,
-      negative_prompt: negativePrompt || '',
-      width: width || 1024,
-      height: height || 1024,
-      steps: steps || 30
+      messages: [
+        {
+          role: 'user',
+          content: fullPrompt
+        }
+      ],
+      // Some image models support these parameters
+      ...(width && { width }),
+      ...(height && { height })
     };
     
-    // Try different possible endpoints for image generation
-    let response;
-    try {
-      // First try: /images/generations endpoint
-      response = await axios.post(
-        `${apiBaseUrl}/images/generations`,
-        requestData,
-        {
-          headers: {
-            'Authorization': `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-          }
-        }
-      );
-    } catch (firstError) {
-      try {
-        // Second try: /image/generate endpoint
-        response = await axios.post(
-          `${apiBaseUrl}/image/generate`,
-          requestData,
-          {
-            headers: {
-              'Authorization': `Bearer ${apiKey}`,
-              'Content-Type': 'application/json'
-            }
-          }
-        );
-      } catch (secondError) {
-        // Third try: /v1/images/generations endpoint
-        response = await axios.post(
-          `${apiBaseUrl}/v1/images/generations`,
-          requestData,
-          {
-            headers: {
-              'Authorization': `Bearer ${apiKey}`,
-              'Content-Type': 'application/json'
-            }
-          }
-        );
+    const response = await axios.post(
+      `${apiBaseUrl}/chat/completions`,
+      requestData,
+      {
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 120000 // 2 minutes timeout for image generation
       }
-    }
+    );
     
-    res.json(response.data);
+    // The image URL is returned in the message content
+    const result = response.data;
+    
+    // Transform response to a more standard format
+    if (result.choices && result.choices[0]?.message?.content) {
+      const content = result.choices[0].message.content;
+      
+      // Check if content is an image URL
+      if (content.startsWith('http')) {
+        res.json({
+          success: true,
+          data: [{
+            url: content,
+            revised_prompt: prompt
+          }]
+        });
+      } else {
+        // Content might be text or contain an image URL
+        res.json({
+          success: true,
+          data: [{
+            url: content,
+            revised_prompt: prompt
+          }]
+        });
+      }
+    } else {
+      res.json(result);
+    }
   } catch (error) {
     console.error('Image generation error:', error.response?.data || error.message);
     res.status(error.response?.status || 500).json({
-      error: error.response?.data?.error?.message || 'Image generation failed'
+      error: error.response?.data?.error?.message || error.response?.data?.detail || 'Image generation failed'
     });
   }
 });
@@ -88,28 +95,57 @@ router.post('/edit', async (req, res) => {
       return res.status(400).json({ error: 'Image and prompt required' });
     }
     
-    const modelId = model || 'blackboxai/gemini-flash-edit';
+    const modelId = model || 'blackboxai/nano-banana/edit';
     const apiKey = req.config.apiKey;
     const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
     
+    // For image editing, we might need to send the image in messages
     const requestData = {
       model: modelId,
-      image: image,
-      prompt: prompt
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: prompt
+            },
+            {
+              type: 'image_url',
+              image_url: {
+                url: image
+              }
+            }
+          ]
+        }
+      ]
     };
     
     const response = await axios.post(
-      `${apiBaseUrl}/images/edit`,
+      `${apiBaseUrl}/chat/completions`,
       requestData,
       {
         headers: {
           'Authorization': `Bearer ${apiKey}`,
           'Content-Type': 'application/json'
-        }
+        },
+        timeout: 120000
       }
     );
     
-    res.json(response.data);
+    const result = response.data;
+    
+    if (result.choices && result.choices[0]?.message?.content) {
+      res.json({
+        success: true,
+        data: [{
+          url: result.choices[0].message.content,
+          revised_prompt: prompt
+        }]
+      });
+    } else {
+      res.json(result);
+    }
   } catch (error) {
     console.error('Image edit error:', error.response?.data || error.message);
     res.status(error.response?.status || 500).json({

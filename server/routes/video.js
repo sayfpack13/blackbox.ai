@@ -5,7 +5,7 @@ import { requireApiKey } from '../middleware/auth.js';
 const router = express.Router();
 router.use(requireApiKey);
 
-// Video generation endpoint
+// Video generation endpoint - uses chat completions endpoint with video models
 router.post('/generate', async (req, res) => {
   try {
     const { prompt, model, image, duration, fps } = req.body;
@@ -18,68 +18,74 @@ router.post('/generate', async (req, res) => {
     const apiKey = req.config.apiKey;
     const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
     
+    // Build the content array
+    let content;
+    
+    if (image) {
+      // Image-to-video: include the image
+      content = [
+        {
+          type: 'text',
+          text: prompt
+        },
+        {
+          type: 'image_url',
+          image_url: {
+            url: image
+          }
+        }
+      ];
+    } else {
+      // Text-to-video: just the prompt
+      content = prompt;
+    }
+    
     const requestData = {
       model: modelId,
-      prompt: prompt,
-      duration: duration || 5,
-      fps: fps || 24
+      messages: [
+        {
+          role: 'user',
+          content: content
+        }
+      ],
+      // Video-specific parameters (may be ignored by some models)
+      ...(duration && { duration }),
+      ...(fps && { fps })
     };
     
-    // Add image for image-to-video models
-    if (image) {
-      requestData.image = image;
-    }
-    
-    // Try different possible endpoints for video generation
-    let response;
-    try {
-      // First try: /videos/generations endpoint
-      response = await axios.post(
-        `${apiBaseUrl}/videos/generations`,
-        requestData,
-        {
-          headers: {
-            'Authorization': `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          timeout: 120000 // 2 minutes timeout for video generation
-        }
-      );
-    } catch (firstError) {
-      try {
-        // Second try: /video/generate endpoint
-        response = await axios.post(
-          `${apiBaseUrl}/video/generate`,
-          requestData,
-          {
-            headers: {
-              'Authorization': `Bearer ${apiKey}`,
-              'Content-Type': 'application/json'
-            },
-            timeout: 120000
-          }
-        );
-      } catch (secondError) {
-        // Third try: /v1/videos/generations endpoint
-        response = await axios.post(
-          `${apiBaseUrl}/v1/videos/generations`,
-          requestData,
-          {
-            headers: {
-              'Authorization': `Bearer ${apiKey}`,
-              'Content-Type': 'application/json'
-            },
-            timeout: 120000
-          }
-        );
+    const response = await axios.post(
+      `${apiBaseUrl}/chat/completions`,
+      requestData,
+      {
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 300000 // 5 minutes timeout for video generation
       }
-    }
+    );
     
-    res.json(response.data);
+    const result = response.data;
+    
+    // Transform response
+    if (result.choices && result.choices[0]?.message?.content) {
+      const content = result.choices[0].message.content;
+      
+      res.json({
+        success: true,
+        data: [{
+          url: content,
+          revised_prompt: prompt
+        }],
+        id: result.id
+      });
+    } else {
+      res.json(result);
+    }
   } catch (error) {
     console.error('Video generation error:', error.response?.data || error.message);
     res.status(error.response?.status || 500).json({
-      error: error.response?.data?.error?.message || 'Video generation failed'
+      error: error.response?.data?.error?.message || error.response?.data?.detail || 'Video generation failed'
     });
   }
 });
