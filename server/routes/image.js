@@ -1,59 +1,25 @@
 import express from 'express';
-import { getProvider, makeProviderRequest } from '../services/providerService.js';
+import axios from 'axios';
+import { requireApiKey } from '../middleware/auth.js';
 
 const router = express.Router();
+router.use(requireApiKey);
 
-// Image generation endpoint - supports multiple providers
+// Image generation endpoint - uses same /chat/completions endpoint with image models
 router.post('/generate', async (req, res) => {
   try {
-    const { prompt, model, negativePrompt, width, height, provider: providerId } = req.body;
+    const { prompt, model, negativePrompt, width, height } = req.body;
     
     if (!prompt) {
       return res.status(400).json({ error: 'Prompt required' });
     }
-
-    // Determine provider from request or model prefix
-    let targetProviderId = providerId;
-    let modelId = model;
     
-    // Auto-detect provider from model prefix if not specified
-    if (!targetProviderId) {
-      if (modelId?.startsWith('blackboxai/')) {
-        targetProviderId = 'blackbox';
-      } else {
-        targetProviderId = req.config.defaultProvider || 'blackbox';
-      }
-    }
-    
-    // Get provider configuration
-    const provider = getProvider(req.config, targetProviderId);
-    
-    if (!provider) {
-      return res.status(400).json({ 
-        error: `Provider "${targetProviderId}" not found` 
-      });
-    }
-    
-    if (!provider.enabled) {
-      return res.status(400).json({ 
-        error: `Provider "${provider.name}" is disabled` 
-      });
-    }
-    
-    if (!provider.apiKey) {
-      return res.status(503).json({ 
-        error: `Provider "${provider.name}" is not configured` 
-      });
-    }
-
-    // Use default image model if not specified
-    if (!modelId) {
-      modelId = 'blackboxai/black-forest-labs/flux-schnell';
-    }
-
-    const apiBaseUrl = provider.apiBaseUrl || 'https://api.blackbox.ai/v1';
+    const modelId = model || 'blackboxai/black-forest-labs/flux-schnell';
+    const apiKey = req.config.apiKey;
+    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
     
     // Blackbox AI uses the chat completions endpoint for image generation
+    // The prompt goes in the messages array
     const fullPrompt = negativePrompt 
       ? `${prompt}. Avoid: ${negativePrompt}`
       : prompt;
@@ -66,94 +32,74 @@ router.post('/generate', async (req, res) => {
           content: fullPrompt
         }
       ],
+      // Some image models support these parameters
       ...(width && { width }),
       ...(height && { height })
     };
     
-    const startTime = Date.now();
-    
-    const { response } = await makeProviderRequest(
-      provider,
-      '/chat/completions',
+    const response = await axios.post(
+      `${apiBaseUrl}/chat/completions`,
       requestData,
-      { timeout: 120000 }
+      {
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 120000 // 2 minutes timeout for image generation
+      }
     );
     
+    // The image URL is returned in the message content
     const result = response.data;
     
     // Transform response to a more standard format
     if (result.choices && result.choices[0]?.message?.content) {
       const content = result.choices[0].message.content;
       
-      res.setHeader('X-Provider', provider.id);
-      res.setHeader('X-Response-Time', Date.now() - startTime);
-      
-      res.json({
-        success: true,
-        provider: provider.id,
-        data: [{
-          url: content.startsWith('http') ? content : content,
-          revised_prompt: prompt
-        }]
-      });
+      // Check if content is an image URL
+      if (content.startsWith('http')) {
+        res.json({
+          success: true,
+          data: [{
+            url: content,
+            revised_prompt: prompt
+          }]
+        });
+      } else {
+        // Content might be text or contain an image URL
+        res.json({
+          success: true,
+          data: [{
+            url: content,
+            revised_prompt: prompt
+          }]
+        });
+      }
     } else {
-      res.setHeader('X-Provider', provider.id);
       res.json(result);
     }
   } catch (error) {
     console.error('Image generation error:', error.response?.data || error.message);
-    
-    const providerName = error.provider?.name || 'unknown';
-    
     res.status(error.response?.status || 500).json({
-      error: error.response?.data?.error?.message || 'Image generation failed',
-      provider: providerName,
-      details: error.response?.data || null
+      error: error.response?.data?.error?.message || error.response?.data?.detail || 'Image generation failed'
     });
   }
 });
 
-// Image editing endpoint - supports multiple providers
+// Image editing endpoint
 router.post('/edit', async (req, res) => {
   try {
-    const { image, prompt, model, provider: providerId } = req.body;
+    const { image, prompt, model } = req.body;
     
     if (!image || !prompt) {
       return res.status(400).json({ error: 'Image and prompt required' });
     }
-
-    // Determine provider from request or model prefix
-    let targetProviderId = providerId;
-    let modelId = model;
     
-    if (!targetProviderId) {
-      if (modelId?.startsWith('blackboxai/')) {
-        targetProviderId = 'blackbox';
-      } else {
-        targetProviderId = req.config.defaultProvider || 'blackbox';
-      }
-    }
+    const modelId = model || 'blackboxai/nano-banana/edit';
+    const apiKey = req.config.apiKey;
+    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
     
-    const provider = getProvider(req.config, targetProviderId);
-    
-    if (!provider) {
-      return res.status(400).json({ 
-        error: `Provider "${targetProviderId}" not found` 
-      });
-    }
-    
-    if (!provider.enabled || !provider.apiKey) {
-      return res.status(503).json({ 
-        error: `Provider "${provider.name}" is not configured` 
-      });
-    }
-
-    if (!modelId) {
-      modelId = 'blackboxai/nano-banana/edit';
-    }
-
-    const apiBaseUrl = provider.apiBaseUrl || 'https://api.blackbox.ai/v1';
-    
+    // For image editing, we might need to send the image in messages
     const requestData = {
       model: modelId,
       messages: [
@@ -175,40 +121,35 @@ router.post('/edit', async (req, res) => {
       ]
     };
     
-    const startTime = Date.now();
-    
-    const { response } = await makeProviderRequest(
-      provider,
-      '/chat/completions',
+    const response = await axios.post(
+      `${apiBaseUrl}/chat/completions`,
       requestData,
-      { timeout: 120000 }
+      {
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 120000
+      }
     );
     
     const result = response.data;
     
     if (result.choices && result.choices[0]?.message?.content) {
-      res.setHeader('X-Provider', provider.id);
-      res.setHeader('X-Response-Time', Date.now() - startTime);
-      
       res.json({
         success: true,
-        provider: provider.id,
         data: [{
           url: result.choices[0].message.content,
           revised_prompt: prompt
         }]
       });
     } else {
-      res.setHeader('X-Provider', provider.id);
       res.json(result);
     }
   } catch (error) {
     console.error('Image edit error:', error.response?.data || error.message);
-    
     res.status(error.response?.status || 500).json({
-      error: error.response?.data?.error?.message || 'Image edit failed',
-      provider: error.provider?.name || 'unknown',
-      details: error.response?.data || null
+      error: error.response?.data?.error?.message || 'Image edit failed'
     });
   }
 });

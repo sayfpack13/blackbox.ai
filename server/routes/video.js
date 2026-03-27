@@ -1,53 +1,23 @@
 import express from 'express';
-import { getProvider, makeProviderRequest } from '../services/providerService.js';
+import axios from 'axios';
+import { requireApiKey } from '../middleware/auth.js';
 
 const router = express.Router();
+router.use(requireApiKey);
 
-// Video generation endpoint - supports multiple providers
+// Video generation endpoint - uses chat completions endpoint with video models
 router.post('/generate', async (req, res) => {
   try {
-    const { prompt, model, image, duration, fps, provider: providerId } = req.body;
+    const { prompt, model, image, duration, fps } = req.body;
     
     if (!prompt) {
       return res.status(400).json({ error: 'Prompt required' });
     }
-
-    // Determine provider from request or model prefix
-    let targetProviderId = providerId;
-    let modelId = model;
     
-    if (!targetProviderId) {
-      if (modelId?.startsWith('blackboxai/')) {
-        targetProviderId = 'blackbox';
-      } else {
-        targetProviderId = req.config.defaultProvider || 'blackbox';
-      }
-    }
+    const modelId = model || 'blackboxai/google/veo-2';
+    const apiKey = req.config.apiKey;
+    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
     
-    const provider = getProvider(req.config, targetProviderId);
-    
-    if (!provider) {
-      return res.status(400).json({ 
-        error: `Provider "${targetProviderId}" not found` 
-      });
-    }
-    
-    if (!provider.enabled) {
-      return res.status(400).json({ 
-        error: `Provider "${provider.name}" is disabled` 
-      });
-    }
-    
-    if (!provider.apiKey) {
-      return res.status(503).json({ 
-        error: `Provider "${provider.name}" is not configured` 
-      });
-    }
-
-    if (!modelId) {
-      modelId = 'blackboxai/google/veo-2';
-    }
-
     // Build the content array
     let content;
     
@@ -78,30 +48,31 @@ router.post('/generate', async (req, res) => {
           content: content
         }
       ],
+      // Video-specific parameters (may be ignored by some models)
       ...(duration && { duration }),
       ...(fps && { fps })
     };
     
-    const startTime = Date.now();
-    
-    const { response } = await makeProviderRequest(
-      provider,
-      '/chat/completions',
+    const response = await axios.post(
+      `${apiBaseUrl}/chat/completions`,
       requestData,
-      { timeout: 300000 } // 5 minutes for video
+      {
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 300000 // 5 minutes timeout for video generation
+      }
     );
     
     const result = response.data;
     
+    // Transform response
     if (result.choices && result.choices[0]?.message?.content) {
       const content = result.choices[0].message.content;
       
-      res.setHeader('X-Provider', provider.id);
-      res.setHeader('X-Response-Time', Date.now() - startTime);
-      
       res.json({
         success: true,
-        provider: provider.id,
         data: [{
           url: content,
           revised_prompt: prompt
@@ -109,16 +80,12 @@ router.post('/generate', async (req, res) => {
         id: result.id
       });
     } else {
-      res.setHeader('X-Provider', provider.id);
       res.json(result);
     }
   } catch (error) {
     console.error('Video generation error:', error.response?.data || error.message);
-    
     res.status(error.response?.status || 500).json({
-      error: error.response?.data?.error?.message || 'Video generation failed',
-      provider: error.provider?.name || 'unknown',
-      details: error.response?.data || null
+      error: error.response?.data?.error?.message || error.response?.data?.detail || 'Video generation failed'
     });
   }
 });
@@ -127,33 +94,23 @@ router.post('/generate', async (req, res) => {
 router.get('/status/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { provider: providerId } = req.query;
+    const apiKey = req.config.apiKey;
+    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
     
-    let targetProviderId = providerId || req.config.defaultProvider || 'blackbox';
-    const provider = getProvider(req.config, targetProviderId);
-    
-    if (!provider || !provider.apiKey) {
-      return res.status(503).json({ 
-        error: `Provider "${targetProviderId}" is not configured` 
-      });
-    }
-
-    const { response } = await makeProviderRequest(
-      provider,
-      `/videos/generations/${id}`,
-      null,
-      { method: 'GET' }
+    const response = await axios.get(
+      `${apiBaseUrl}/videos/generations/${id}`,
+      {
+        headers: {
+          'Authorization': `Bearer ${apiKey}`
+        }
+      }
     );
     
-    res.json({
-      ...response.data,
-      provider: provider.id
-    });
+    res.json(response.data);
   } catch (error) {
     console.error('Video status error:', error.response?.data || error.message);
     res.status(error.response?.status || 500).json({
-      error: 'Failed to get video status',
-      provider: error.provider?.name || 'unknown'
+      error: 'Failed to get video status'
     });
   }
 });
