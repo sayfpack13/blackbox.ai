@@ -15,8 +15,10 @@ router.post('/completions', async (req, res) => {
     }
     
     const modelId = model || req.config.defaultModel;
-    const apiKey = req.config.apiKey;
-    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
+    const provider = req.providerContext.provider;
+    const apiKey = req.apiKey;
+    const apiBaseUrl = provider.apiBaseUrl;
+    const timeout = provider.timeout?.chat || 60000;
     
     // Prepare request to Blackbox AI
     const requestData = {
@@ -37,7 +39,8 @@ router.post('/completions', async (req, res) => {
           'Authorization': `Bearer ${apiKey}`,
           'Content-Type': 'application/json'
         },
-        responseType: 'stream'
+        responseType: 'stream',
+        timeout
       });
       
       res.setHeader('Content-Type', 'text/event-stream');
@@ -54,7 +57,8 @@ router.post('/completions', async (req, res) => {
           headers: {
             'Authorization': `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
-          }
+          },
+          timeout
         }
       );
       
@@ -71,15 +75,20 @@ router.post('/completions', async (req, res) => {
 // Get available models
 router.get('/models', async (req, res) => {
   try {
-    const apiKey = req.config.apiKey;
-    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
+    const providerId = req.query.provider || req.config.defaultProvider;
+    const provider = req.config.providers?.[providerId];
+
+    if (!provider || !provider.apiKey || !provider.apiBaseUrl) {
+      return res.status(400).json({ error: `Provider not configured: ${providerId}` });
+    }
     
     const response = await axios.get(
-      `${apiBaseUrl}/models`,
+      `${provider.apiBaseUrl}/models`,
       {
         headers: {
-          'Authorization': `Bearer ${apiKey}`
-        }
+          'Authorization': `Bearer ${provider.apiKey}`
+        },
+        timeout: provider.timeout?.chat || 60000
       }
     );
     

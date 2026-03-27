@@ -1,4 +1,6 @@
 import jwt from 'jsonwebtoken';
+import { isProviderConfigured } from '../utils/config.js';
+import { resolveProviderContext } from '../utils/provider-routing.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'blackbox-ai-secret-key-change-in-production';
 const JWT_EXPIRES_IN = '24h';
@@ -55,19 +57,27 @@ export function requireAdmin(req, res, next) {
 
 // Middleware to require API key for AI operations
 export function requireApiKey(req, res, next) {
-  const apiKey = req.config.apiKey;
-  
-  if (!apiKey) {
-    return res.status(503).json({ error: 'API key not configured. Please contact admin.' });
-  }
-  
-  req.apiKey = apiKey;
-  next();
+  resolveProviderContext(req.config, {
+    requestedProvider: req.body?.provider || req.query?.provider,
+    modelId: req.body?.model
+  })
+    .then((context) => {
+      if (!context.provider || !isProviderConfigured(context.provider)) {
+        return res.status(503).json({
+          error: `Provider not configured: ${context.providerId || 'unknown'}. Please contact admin.`
+        });
+      }
+
+      req.providerContext = context;
+      req.apiKey = context.provider.apiKey;
+      next();
+    })
+    .catch((error) => {
+      res.status(500).json({ error: error.message || 'Failed to resolve provider' });
+    });
 }
 
 export function validateConfig(config) {
-  if (!config.apiKey) {
-    return false;
-  }
-  return true;
+  const providers = Object.values(config.providers || {});
+  return providers.some((provider) => isProviderConfigured(provider));
 }

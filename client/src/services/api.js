@@ -97,7 +97,7 @@ export const updateConfig = async (config) => {
 export const verifyAdmin = loginAdmin;
 
 export const sendChatMessage = async (messages, model, options = {}) => {
-  const { stream, onChunk, ...restOptions } = options;
+  const { stream, onChunk, provider, ...restOptions } = options;
 
   const response = await fetch(`${API_BASE_URL}/chat/completions`, {
     method: 'POST',
@@ -105,6 +105,7 @@ export const sendChatMessage = async (messages, model, options = {}) => {
     body: JSON.stringify({
       messages,
       model,
+      provider,
       stream: stream || false,
       ...restOptions
     })
@@ -149,32 +150,48 @@ export const sendChatMessage = async (messages, model, options = {}) => {
 };
 
 export const generateImage = async (prompt, model, options = {}) => {
+  const { provider, ...restOptions } = options;
+
   const response = await fetch(`${API_BASE_URL}/image/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       prompt,
       model,
-      ...options
+      provider,
+      ...restOptions
     })
   });
   return await response.json();
 };
 
 export const generateVideo = async (prompt, model, options = {}) => {
+  const { provider, ...restOptions } = options;
+
   const response = await fetch(`${API_BASE_URL}/video/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       prompt,
       model,
-      ...options
+      provider,
+      ...restOptions
     })
   });
   return await response.json();
 };
 
-export const getModels = async () => {
-  const response = await fetch(`${API_BASE_URL}/chat/models`);
+export const getModels = async ({ category, provider = 'all', modelProvider = 'all' } = {}) => {
+  const params = new URLSearchParams();
+  if (category) params.set('category', category);
+  if (provider) params.set('provider', provider);
+  if (modelProvider) params.set('modelProvider', modelProvider);
+
+  const response = await fetch(`${API_BASE_URL}/models?${params.toString()}`);
+  return await response.json();
+};
+
+export const getModelCategories = async () => {
+  const response = await fetch(`${API_BASE_URL}/models/categories`);
   return await response.json();
 };

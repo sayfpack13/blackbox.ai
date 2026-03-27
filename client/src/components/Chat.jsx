@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
-import { sendChatMessage } from '../services/api';
-import { models } from '../data/models';
+import { sendChatMessage, getModels } from '../services/api';
 
 // Generate unique chat ID
 const generateChatId = () => `chat_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -13,6 +12,7 @@ export default function Chat() {
   const { 
     isConfigured, 
     defaultModel, 
+    selectedProvider: globalProvider,
     streamEnabled, 
     toggleStream,
     saveChatMessages,
@@ -33,9 +33,11 @@ export default function Chat() {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [selectedModel, setSelectedModel] = useState(defaultModel);
+  const [availableModels, setAvailableModels] = useState([]);
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState('all');
+  const [configuredProviderFilter, setConfiguredProviderFilter] = useState('all');
+  const [actualProviderFilter, setActualProviderFilter] = useState('all');
   const [streamingContent, setStreamingContent] = useState('');
   const [initialized, setInitialized] = useState(false);
   const messagesEndRef = useRef(null);
@@ -97,6 +99,41 @@ export default function Chat() {
   }, [defaultModel]);
 
   useEffect(() => {
+    setConfiguredProviderFilter(globalProvider || 'all');
+  }, [globalProvider]);
+
+  useEffect(() => {
+    if (globalProvider === 'all') return;
+    const selected = availableModels.find((model) => model.id === selectedModel);
+    if ((selected?.configuredProvider || selected?.provider) === globalProvider) return;
+
+    const fallback = availableModels.find(
+      (model) => (model.configuredProvider || model.provider) === globalProvider
+    );
+    if (fallback) {
+      setSelectedModel(fallback.id);
+    }
+  }, [globalProvider, availableModels, selectedModel]);
+
+  useEffect(() => {
+    const loadChatModels = async () => {
+      try {
+        const result = await getModels({ category: 'chat', provider: 'all' });
+        const nextModels = result.models || [];
+        setAvailableModels(nextModels);
+
+        if (!nextModels.some((model) => model.id === selectedModel)) {
+          setSelectedModel(nextModels[0]?.id || defaultModel);
+        }
+      } catch (error) {
+        console.error('Failed to load chat models:', error);
+      }
+    };
+
+    loadChatModels();
+  }, [defaultModel]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamingContent]);
 
@@ -116,23 +153,34 @@ export default function Chat() {
 
   // Get unique providers
   const providers = useMemo(() => {
-    const uniqueProviders = [...new Set(models.chat.models.map(m => m.provider))];
+    const uniqueProviders = [...new Set(availableModels.map((m) => m.configuredProvider || m.provider))];
     return ['all', ...uniqueProviders.sort()];
-  }, []);
+  }, [availableModels]);
+
+  const actualProviders = useMemo(() => {
+    const uniqueProviders = [...new Set(availableModels.map((m) => m.modelProvider || 'unknown'))];
+    return ['all', ...uniqueProviders.sort()];
+  }, [availableModels]);
 
   // Filter models based on search and provider
   const filteredModels = useMemo(() => {
-    return models.chat.models.filter(model => {
+    return availableModels.filter((model) => {
       const matchesSearch = modelSearch === '' || 
         model.name.toLowerCase().includes(modelSearch.toLowerCase()) ||
         model.provider.toLowerCase().includes(modelSearch.toLowerCase()) ||
+        (model.modelProvider || '').toLowerCase().includes(modelSearch.toLowerCase()) ||
         model.id.toLowerCase().includes(modelSearch.toLowerCase());
       
-      const matchesProvider = selectedProvider === 'all' || model.provider === selectedProvider;
+      const matchesConfiguredProvider =
+        configuredProviderFilter === 'all' ||
+        (model.configuredProvider || model.provider) === configuredProviderFilter;
+      const matchesActualProvider =
+        actualProviderFilter === 'all' ||
+        (model.modelProvider || 'unknown') === actualProviderFilter;
       
-      return matchesSearch && matchesProvider;
+      return matchesSearch && matchesConfiguredProvider && matchesActualProvider;
     });
-  }, [modelSearch, selectedProvider]);
+  }, [availableModels, modelSearch, configuredProviderFilter, actualProviderFilter]);
 
   const handleSend = async () => {
     if (!input.trim() || loading) return;
@@ -144,6 +192,12 @@ export default function Chat() {
     setLoading(true);
     setStreamingContent('');
 
+    const selectedModelInfo = availableModels.find((m) => m.id === selectedModel);
+    const effectiveProvider =
+      globalProvider !== 'all'
+        ? globalProvider
+        : selectedModelInfo?.configuredProvider || selectedModelInfo?.provider;
+
     try {
       if (streamEnabled) {
         // Streaming mode
@@ -154,6 +208,7 @@ export default function Chat() {
           { 
             temperature: 0.7, 
             maxTokens: 2048,
+            provider: effectiveProvider,
             stream: true,
             onChunk: (chunk) => {
               fullContent += chunk;
@@ -175,7 +230,7 @@ export default function Chat() {
         const response = await sendChatMessage(
           newMessages,
           selectedModel,
-          { temperature: 0.7, maxTokens: 2048 }
+          { temperature: 0.7, maxTokens: 2048, provider: effectiveProvider }
         );
 
         if (response.choices && response.choices[0]) {
@@ -226,16 +281,18 @@ export default function Chat() {
     setSelectedModel(modelId);
     setShowModelSelector(false);
     setModelSearch('');
-    setSelectedProvider('all');
+    setConfiguredProviderFilter(globalProvider || 'all');
+    setActualProviderFilter('all');
   };
 
   const handleCloseModelSelector = () => {
     setShowModelSelector(false);
     setModelSearch('');
-    setSelectedProvider('all');
+    setConfiguredProviderFilter(globalProvider || 'all');
+    setActualProviderFilter('all');
   };
 
-  const selectedModelInfo = models.chat.models.find(m => m.id === selectedModel);
+  const selectedModelInfo = availableModels.find((m) => m.id === selectedModel);
 
   return (
     <div className="flex flex-col h-full bg-gray-900 rounded-lg overflow-hidden relative">
@@ -331,24 +388,53 @@ export default function Chat() {
               {providers.slice(0, 8).map((provider) => (
                 <button
                   key={provider}
-                  onClick={() => setSelectedProvider(provider)}
+                  onClick={() => setConfiguredProviderFilter(provider)}
                   className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                    selectedProvider === provider
+                    configuredProviderFilter === provider
                       ? 'bg-blue-600 text-white'
                       : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
                   }`}
                 >
-                  {provider === 'all' ? 'All' : provider}
+                  {provider === 'all' ? 'All Gateways' : provider}
                 </button>
               ))}
               {providers.length > 8 && (
                 <select
-                  value={selectedProvider}
-                  onChange={(e) => setSelectedProvider(e.target.value)}
+                  value={configuredProviderFilter}
+                  onChange={(e) => setConfiguredProviderFilter(e.target.value)}
                   className="px-3 py-1.5 rounded-full text-sm font-medium bg-gray-700 text-gray-300 border-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
-                  <option value="all">More...</option>
+                  <option value="all">More gateways...</option>
                   {providers.slice(8).map((provider) => (
+                    <option key={provider} value={provider}>{provider}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {/* Actual Model Provider Filter */}
+            <div className="mb-4 flex flex-wrap gap-2">
+              {actualProviders.slice(0, 8).map((provider) => (
+                <button
+                  key={provider}
+                  onClick={() => setActualProviderFilter(provider)}
+                  className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
+                    actualProviderFilter === provider
+                      ? 'bg-cyan-600 text-white'
+                      : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                  }`}
+                >
+                  {provider === 'all' ? 'All Vendors' : provider}
+                </button>
+              ))}
+              {actualProviders.length > 8 && (
+                <select
+                  value={actualProviderFilter}
+                  onChange={(e) => setActualProviderFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-full text-sm font-medium bg-gray-700 text-gray-300 border-none focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                >
+                  <option value="all">More vendors...</option>
+                  {actualProviders.slice(8).map((provider) => (
                     <option key={provider} value={provider}>{provider}</option>
                   ))}
                 </select>
@@ -379,7 +465,8 @@ export default function Chat() {
                         {model.free && (
                           <span className="text-xs px-2 py-0.5 bg-green-600 rounded">Free</span>
                         )}
-                        <span className="text-xs px-2 py-0.5 bg-gray-600 rounded">{model.provider}</span>
+                        <span className="text-xs px-2 py-0.5 bg-gray-600 rounded">{model.configuredProvider || model.provider}</span>
+                        <span className="text-xs px-2 py-0.5 bg-cyan-700 rounded">{model.modelProvider || 'unknown'}</span>
                       </div>
                     </div>
                     <span className="text-xs text-gray-400 truncate block mt-1">{model.id}</span>
@@ -389,7 +476,11 @@ export default function Chat() {
                 <div className="text-center py-8 text-gray-400">
                   <p>No models found matching "{modelSearch}"</p>
                   <button
-                    onClick={() => { setModelSearch(''); setSelectedProvider('all'); }}
+                    onClick={() => {
+                      setModelSearch('');
+                      setConfiguredProviderFilter('all');
+                      setActualProviderFilter('all');
+                    }}
                     className="mt-2 text-blue-400 hover:text-blue-300"
                   >
                     Clear filters

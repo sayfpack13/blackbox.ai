@@ -1,16 +1,16 @@
-import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { generateImage } from '../services/api';
-import { models } from '../data/models';
+import { generateImage, getModels } from '../services/api';
 
 // Generate unique image ID
 const generateImageId = () => `img_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
 export default function ImageGenerator() {
-  const { isConfigured, saveImage } = useApp();
+  const { isConfigured, saveImage, selectedProvider: globalProvider } = useApp();
   const [prompt, setPrompt] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
-  const [selectedModel, setSelectedModel] = useState('blackboxai/black-forest-labs/flux-schnell');
+  const [selectedModel, setSelectedModel] = useState('');
+  const [availableModels, setAvailableModels] = useState([]);
   const [loading, setLoading] = useState(false);
   const [generatedImage, setGeneratedImage] = useState(null);
   const [error, setError] = useState('');
@@ -19,7 +19,8 @@ export default function ImageGenerator() {
   const [height, setHeight] = useState(1024);
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState('all');
+  const [configuredProviderFilter, setConfiguredProviderFilter] = useState('all');
+  const [actualProviderFilter, setActualProviderFilter] = useState('all');
   const searchInputRef = useRef(null);
 
   // Focus search input when modal opens
@@ -29,25 +30,71 @@ export default function ImageGenerator() {
     }
   }, [showModelSelector]);
 
+  useEffect(() => {
+    setConfiguredProviderFilter(globalProvider || 'all');
+  }, [globalProvider]);
+
+  useEffect(() => {
+    if (globalProvider === 'all') return;
+    const selected = availableModels.find((model) => model.id === selectedModel);
+    if ((selected?.configuredProvider || selected?.provider) === globalProvider) return;
+
+    const fallback = availableModels.find(
+      (model) => (model.configuredProvider || model.provider) === globalProvider
+    );
+    if (fallback) {
+      setSelectedModel(fallback.id);
+    }
+  }, [globalProvider, availableModels, selectedModel]);
+
+  useEffect(() => {
+    const loadImageModels = async () => {
+      try {
+        const result = await getModels({ category: 'image', provider: 'all' });
+        const nextModels = result.models || [];
+        setAvailableModels(nextModels);
+
+        if (!nextModels.some((model) => model.id === selectedModel)) {
+          setSelectedModel(nextModels[0]?.id || '');
+        }
+      } catch (err) {
+        console.error('Failed to load image models:', err);
+      }
+    };
+
+    loadImageModels();
+  }, []);
+
   // Get unique providers
   const providers = useMemo(() => {
-    const uniqueProviders = [...new Set(models.image.models.map(m => m.provider))];
+    const uniqueProviders = [...new Set(availableModels.map((m) => m.configuredProvider || m.provider))];
     return ['all', ...uniqueProviders.sort()];
-  }, []);
+  }, [availableModels]);
+
+  const actualProviders = useMemo(() => {
+    const uniqueProviders = [...new Set(availableModels.map((m) => m.modelProvider || 'unknown'))];
+    return ['all', ...uniqueProviders.sort()];
+  }, [availableModels]);
 
   // Filter models based on search and provider
   const filteredModels = useMemo(() => {
-    return models.image.models.filter(model => {
+    return availableModels.filter((model) => {
       const matchesSearch = modelSearch === '' || 
         model.name.toLowerCase().includes(modelSearch.toLowerCase()) ||
         model.provider.toLowerCase().includes(modelSearch.toLowerCase()) ||
+        (model.modelProvider || '').toLowerCase().includes(modelSearch.toLowerCase()) ||
         model.id.toLowerCase().includes(modelSearch.toLowerCase());
       
-      const matchesProvider = selectedProvider === 'all' || model.provider === selectedProvider;
+      const matchesConfiguredProvider =
+        configuredProviderFilter === 'all' ||
+        (model.configuredProvider || model.provider) === configuredProviderFilter;
+      const matchesActualProvider =
+        actualProviderFilter === 'all' ||
+        (model.modelProvider || 'unknown') === actualProviderFilter;
       
-      return matchesSearch && matchesProvider;
+      return matchesSearch && matchesConfiguredProvider && matchesActualProvider;
     });
-  }, [modelSearch, selectedProvider]);
+  }, [availableModels, modelSearch, configuredProviderFilter, actualProviderFilter]);
 
   const handleGenerate = async () => {
     if (!prompt.trim() || loading) return;
@@ -56,8 +103,15 @@ export default function ImageGenerator() {
     setError('');
     setGeneratedImage(null);
 
+    const selectedModelInfo = availableModels.find((m) => m.id === selectedModel);
+    const effectiveProvider =
+      globalProvider !== 'all'
+        ? globalProvider
+        : selectedModelInfo?.configuredProvider || selectedModelInfo?.provider;
+
     try {
       const response = await generateImage(prompt, selectedModel, {
+        provider: effectiveProvider,
         negativePrompt,
         width,
         height
@@ -98,16 +152,18 @@ export default function ImageGenerator() {
     setSelectedModel(modelId);
     setShowModelSelector(false);
     setModelSearch('');
-    setSelectedProvider('all');
+    setConfiguredProviderFilter(globalProvider || 'all');
+    setActualProviderFilter('all');
   };
 
   const handleCloseModelSelector = () => {
     setShowModelSelector(false);
     setModelSearch('');
-    setSelectedProvider('all');
+    setConfiguredProviderFilter(globalProvider || 'all');
+    setActualProviderFilter('all');
   };
 
-  const selectedModelInfo = models.image.models.find(m => m.id === selectedModel);
+  const selectedModelInfo = availableModels.find((m) => m.id === selectedModel);
 
   return (
     <div className="flex flex-col h-full bg-gray-900 rounded-lg overflow-hidden">
@@ -174,14 +230,30 @@ export default function ImageGenerator() {
               {providers.map((provider) => (
                 <button
                   key={provider}
-                  onClick={() => setSelectedProvider(provider)}
+                  onClick={() => setConfiguredProviderFilter(provider)}
                   className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                    selectedProvider === provider
+                    configuredProviderFilter === provider
                       ? 'bg-purple-600 text-white'
                       : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
                   }`}
                 >
-                  {provider === 'all' ? 'All' : provider}
+                  {provider === 'all' ? 'All Gateways' : provider}
+                </button>
+              ))}
+            </div>
+
+            <div className="mb-4 flex flex-wrap gap-2">
+              {actualProviders.map((provider) => (
+                <button
+                  key={provider}
+                  onClick={() => setActualProviderFilter(provider)}
+                  className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
+                    actualProviderFilter === provider
+                      ? 'bg-cyan-600 text-white'
+                      : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                  }`}
+                >
+                  {provider === 'all' ? 'All Vendors' : provider}
                 </button>
               ))}
             </div>
@@ -210,7 +282,8 @@ export default function ImageGenerator() {
                         {model.free && (
                           <span className="text-xs px-2 py-0.5 bg-green-600 rounded">Free</span>
                         )}
-                        <span className="text-xs px-2 py-0.5 bg-gray-600 rounded">{model.provider}</span>
+                        <span className="text-xs px-2 py-0.5 bg-gray-600 rounded">{model.configuredProvider || model.provider}</span>
+                        <span className="text-xs px-2 py-0.5 bg-cyan-700 rounded">{model.modelProvider || 'unknown'}</span>
                       </div>
                     </div>
                     <span className="text-xs text-gray-400 truncate block mt-1">{model.id}</span>
@@ -220,7 +293,11 @@ export default function ImageGenerator() {
                 <div className="text-center py-8 text-gray-400">
                   <p>No models found matching "{modelSearch}"</p>
                   <button
-                    onClick={() => { setModelSearch(''); setSelectedProvider('all'); }}
+                    onClick={() => {
+                      setModelSearch('');
+                      setConfiguredProviderFilter('all');
+                      setActualProviderFilter('all');
+                    }}
                     className="mt-2 text-purple-400 hover:text-purple-300"
                   >
                     Clear filters

@@ -9,6 +9,8 @@ import chatRoutes from './routes/chat.js';
 import imageRoutes from './routes/image.js';
 import videoRoutes from './routes/video.js';
 import configRoutes from './routes/config.js';
+import modelsRoutes from './routes/models.js';
+import { normalizeConfig } from './utils/config.js';
 
 dotenv.config();
 
@@ -29,15 +31,11 @@ let config = {};
 async function loadConfig() {
   try {
     const data = await fs.readFile(configPath, 'utf-8');
-    config = JSON.parse(data);
+    config = normalizeConfig(JSON.parse(data));
+    await fs.writeFile(configPath, JSON.stringify(config, null, 2));
   } catch (error) {
     // Create default config if doesn't exist
-    config = {
-      apiKey: '',
-      adminPasswordHash: '',
-      defaultModel: 'blackboxai/z-ai/glm-5',
-      apiBaseUrl: 'https://api.blackbox.ai/v1'
-    };
+    config = normalizeConfig({});
     await fs.writeFile(configPath, JSON.stringify(config, null, 2));
   }
 }
@@ -57,6 +55,7 @@ app.use('/api/chat', chatRoutes);
 app.use('/api/image', imageRoutes);
 app.use('/api/video', videoRoutes);
 app.use('/api/config', configRoutes);
+app.use('/api/models', modelsRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {

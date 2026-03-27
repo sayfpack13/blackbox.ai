@@ -90,9 +90,14 @@ router.post('/setup', async (req, res) => {
 
 // Check if admin is configured
 router.get('/status', (req, res) => {
+  const configuredProviders = Object.values(req.config.providers || {}).filter(
+    (provider) => provider.enabled && provider.apiKey && provider.apiBaseUrl
+  );
+
   res.json({
     hasPassword: !!req.config.adminPasswordHash,
-    hasApiKey: !!req.config.apiKey
+    configuredProviders: configuredProviders.map((provider) => provider.id),
+    hasProviderConfigured: configuredProviders.length > 0
   });
 });
 

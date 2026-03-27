@@ -8,11 +8,28 @@ export default function AdminPanel({ onClose, onAuthChange }) {
   const [loading, setLoading] = useState(false);
   const [initialCheck, setInitialCheck] = useState(true);
   const [config, setConfig] = useState({
-    apiKey: '',
-    defaultModel: 'blackboxai/z-ai/glm-5',
-    apiBaseUrl: 'https://api.blackbox.ai/v1'
+    providers: [],
+    defaultProvider: 'blackbox',
+    defaultModel: 'blackboxai/z-ai/glm-5'
   });
   const [success, setSuccess] = useState('');
+
+  const applyConfig = (configResult) => {
+    const providers = (configResult.providers || []).map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      apiBaseUrl: provider.apiBaseUrl || '',
+      apiKey: '',
+      hasApiKey: Boolean(provider.hasApiKey),
+      enabled: provider.enabled !== false
+    }));
+
+    setConfig({
+      providers,
+      defaultProvider: configResult.defaultProvider || providers[0]?.id || 'blackbox',
+      defaultModel: configResult.defaultModel || 'blackboxai/z-ai/glm-5'
+    });
+  };
 
   // Check for existing session on mount
   useEffect(() => {
@@ -24,13 +41,7 @@ export default function AdminPanel({ onClose, onAuthChange }) {
           if (result.valid) {
             // Token is valid, fetch config
             const configResult = await getConfig();
-            if (configResult.defaultModel) {
-              setConfig({
-                apiKey: configResult.apiKey || '',
-                defaultModel: configResult.defaultModel || 'blackboxai/z-ai/glm-5',
-                apiBaseUrl: configResult.apiBaseUrl || 'https://api.blackbox.ai/v1'
-              });
-            }
+            applyConfig(configResult);
             setIsAuthenticated(true);
           }
         } catch (err) {
@@ -53,13 +64,7 @@ export default function AdminPanel({ onClose, onAuthChange }) {
       if (result.success && result.token) {
         // Fetch config after successful login
         const configResult = await getConfig();
-        if (configResult.defaultModel) {
-          setConfig({
-            apiKey: configResult.apiKey || '',
-            defaultModel: configResult.defaultModel || 'blackboxai/z-ai/glm-5',
-            apiBaseUrl: configResult.apiBaseUrl || 'https://api.blackbox.ai/v1'
-          });
-        }
+        applyConfig(configResult);
         setIsAuthenticated(true);
         setPassword('');
         if (onAuthChange) onAuthChange(true);
@@ -80,7 +85,24 @@ export default function AdminPanel({ onClose, onAuthChange }) {
     setLoading(true);
 
     try {
-      const result = await updateConfig(config);
+      const providersPayload = {};
+
+      for (const provider of config.providers) {
+        providersPayload[provider.id] = {
+          apiBaseUrl: provider.apiBaseUrl,
+          enabled: provider.enabled
+        };
+
+        if (provider.apiKey.trim()) {
+          providersPayload[provider.id].apiKey = provider.apiKey.trim();
+        }
+      }
+
+      const result = await updateConfig({
+        providers: providersPayload,
+        defaultProvider: config.defaultProvider,
+        defaultModel: config.defaultModel
+      });
       
       if (result.success) {
         setSuccess('Configuration saved successfully!');
@@ -99,11 +121,25 @@ export default function AdminPanel({ onClose, onAuthChange }) {
     await logoutAdmin();
     setIsAuthenticated(false);
     setConfig({
-      apiKey: '',
-      defaultModel: 'blackboxai/z-ai/glm-5',
-      apiBaseUrl: 'https://api.blackbox.ai/v1'
+      providers: [],
+      defaultProvider: 'blackbox',
+      defaultModel: 'blackboxai/z-ai/glm-5'
     });
     if (onAuthChange) onAuthChange(false);
+  };
+
+  const updateProviderField = (providerId, key, value) => {
+    setConfig((prev) => ({
+      ...prev,
+      providers: prev.providers.map((provider) =>
+        provider.id === providerId
+          ? {
+              ...provider,
+              [key]: value
+            }
+          : provider
+      )
+    }));
   };
 
   // Show loading state while checking session
@@ -198,41 +234,65 @@ export default function AdminPanel({ onClose, onAuthChange }) {
               </div>
 
               <form onSubmit={handleSaveConfig} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-300 mb-2">
-                    Blackbox AI API Key
-                  </label>
-                  <input
-                    type="password"
-                    value={config.apiKey}
-                    onChange={(e) => setConfig({ ...config, apiKey: e.target.value })}
-                    className="w-full bg-gray-700 text-white p-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    placeholder="Enter your API key"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">
-                    Get your API key from{' '}
-                    <a
-                      href="https://app.blackbox.ai"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-blue-400 hover:underline"
-                    >
-                      app.blackbox.ai
-                    </a>
-                  </p>
-                </div>
+                {config.providers.map((provider) => (
+                  <div key={provider.id} className="p-4 bg-gray-900/50 border border-gray-700 rounded-lg space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-gray-200">{provider.name}</h3>
+                      <label className="inline-flex items-center gap-2 text-sm text-gray-300">
+                        <input
+                          type="checkbox"
+                          checked={provider.enabled}
+                          onChange={(e) => updateProviderField(provider.id, 'enabled', e.target.checked)}
+                        />
+                        Enabled
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-gray-300 mb-2">
+                        API Base URL
+                      </label>
+                      <input
+                        type="text"
+                        value={provider.apiBaseUrl}
+                        onChange={(e) => updateProviderField(provider.id, 'apiBaseUrl', e.target.value)}
+                        className="w-full bg-gray-700 text-white p-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        placeholder="https://provider-api/v1"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-gray-300 mb-2">
+                        Private API Key
+                      </label>
+                      <input
+                        type="password"
+                        value={provider.apiKey}
+                        onChange={(e) => updateProviderField(provider.id, 'apiKey', e.target.value)}
+                        className="w-full bg-gray-700 text-white p-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        placeholder={provider.hasApiKey ? 'Leave blank to keep current key' : 'Enter API key'}
+                      />
+                    </div>
+                  </div>
+                ))}
 
                 <div>
                   <label className="block text-sm font-medium text-gray-300 mb-2">
-                    API Base URL
+                    Default Provider
                   </label>
-                  <input
-                    type="text"
-                    value={config.apiBaseUrl}
-                    onChange={(e) => setConfig({ ...config, apiBaseUrl: e.target.value })}
+                  <select
+                    value={config.defaultProvider}
+                    onChange={(e) => setConfig({ ...config, defaultProvider: e.target.value })}
                     className="w-full bg-gray-700 text-white p-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    placeholder="https://api.blackbox.ai"
-                  />
+                  >
+                    {config.providers
+                      .filter((provider) => provider.enabled)
+                      .map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.name}
+                        </option>
+                      ))}
+                  </select>
                 </div>
 
                 <div>

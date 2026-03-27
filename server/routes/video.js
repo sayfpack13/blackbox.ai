@@ -14,9 +14,11 @@ router.post('/generate', async (req, res) => {
       return res.status(400).json({ error: 'Prompt required' });
     }
     
-    const modelId = model || 'blackboxai/google/veo-2';
-    const apiKey = req.config.apiKey;
-    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
+    const modelId = model || req.config.defaultModel;
+    const provider = req.providerContext.provider;
+    const apiKey = req.apiKey;
+    const apiBaseUrl = provider.apiBaseUrl;
+    const timeout = provider.timeout?.video || 300000;
     
     // Build the content array
     let content;
@@ -61,7 +63,7 @@ router.post('/generate', async (req, res) => {
           'Authorization': `Bearer ${apiKey}`,
           'Content-Type': 'application/json'
         },
-        timeout: 300000 // 5 minutes timeout for video generation
+        timeout
       }
     );
     
@@ -94,15 +96,18 @@ router.post('/generate', async (req, res) => {
 router.get('/status/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const apiKey = req.config.apiKey;
-    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
+    const provider = req.providerContext.provider;
+    const apiKey = req.apiKey;
+    const apiBaseUrl = provider.apiBaseUrl;
+    const timeout = provider.timeout?.video || 300000;
     
     const response = await axios.get(
       `${apiBaseUrl}/videos/generations/${id}`,
       {
         headers: {
           'Authorization': `Bearer ${apiKey}`
-        }
+        },
+        timeout
       }
     );
     

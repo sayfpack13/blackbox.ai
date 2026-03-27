@@ -1,15 +1,15 @@
-import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { generateVideo } from '../services/api';
-import { models } from '../data/models';
+import { generateVideo, getModels } from '../services/api';
 
 // Generate unique video ID
 const generateVideoId = () => `vid_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
 export default function VideoGenerator() {
-  const { isConfigured, saveVideo } = useApp();
+  const { isConfigured, saveVideo, selectedProvider: globalProvider } = useApp();
   const [prompt, setPrompt] = useState('');
-  const [selectedModel, setSelectedModel] = useState('blackboxai/google/veo-2');
+  const [selectedModel, setSelectedModel] = useState('');
+  const [availableModels, setAvailableModels] = useState([]);
   const [loading, setLoading] = useState(false);
   const [generatedVideo, setGeneratedVideo] = useState(null);
   const [error, setError] = useState('');
@@ -18,7 +18,8 @@ export default function VideoGenerator() {
   const [fps, setFps] = useState(24);
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState('all');
+  const [configuredProviderFilter, setConfiguredProviderFilter] = useState('all');
+  const [actualProviderFilter, setActualProviderFilter] = useState('all');
   const searchInputRef = useRef(null);
 
   // Focus search input when modal opens
@@ -28,25 +29,71 @@ export default function VideoGenerator() {
     }
   }, [showModelSelector]);
 
+  useEffect(() => {
+    setConfiguredProviderFilter(globalProvider || 'all');
+  }, [globalProvider]);
+
+  useEffect(() => {
+    if (globalProvider === 'all') return;
+    const selected = availableModels.find((model) => model.id === selectedModel);
+    if ((selected?.configuredProvider || selected?.provider) === globalProvider) return;
+
+    const fallback = availableModels.find(
+      (model) => (model.configuredProvider || model.provider) === globalProvider
+    );
+    if (fallback) {
+      setSelectedModel(fallback.id);
+    }
+  }, [globalProvider, availableModels, selectedModel]);
+
+  useEffect(() => {
+    const loadVideoModels = async () => {
+      try {
+        const result = await getModels({ category: 'video', provider: 'all' });
+        const nextModels = result.models || [];
+        setAvailableModels(nextModels);
+
+        if (!nextModels.some((model) => model.id === selectedModel)) {
+          setSelectedModel(nextModels[0]?.id || '');
+        }
+      } catch (err) {
+        console.error('Failed to load video models:', err);
+      }
+    };
+
+    loadVideoModels();
+  }, []);
+
   // Get unique providers
   const providers = useMemo(() => {
-    const uniqueProviders = [...new Set(models.video.models.map(m => m.provider))];
+    const uniqueProviders = [...new Set(availableModels.map((m) => m.configuredProvider || m.provider))];
     return ['all', ...uniqueProviders.sort()];
-  }, []);
+  }, [availableModels]);
+
+  const actualProviders = useMemo(() => {
+    const uniqueProviders = [...new Set(availableModels.map((m) => m.modelProvider || 'unknown'))];
+    return ['all', ...uniqueProviders.sort()];
+  }, [availableModels]);
 
   // Filter models based on search and provider
   const filteredModels = useMemo(() => {
-    return models.video.models.filter(model => {
+    return availableModels.filter((model) => {
       const matchesSearch = modelSearch === '' || 
         model.name.toLowerCase().includes(modelSearch.toLowerCase()) ||
         model.provider.toLowerCase().includes(modelSearch.toLowerCase()) ||
+        (model.modelProvider || '').toLowerCase().includes(modelSearch.toLowerCase()) ||
         model.id.toLowerCase().includes(modelSearch.toLowerCase());
       
-      const matchesProvider = selectedProvider === 'all' || model.provider === selectedProvider;
+      const matchesConfiguredProvider =
+        configuredProviderFilter === 'all' ||
+        (model.configuredProvider || model.provider) === configuredProviderFilter;
+      const matchesActualProvider =
+        actualProviderFilter === 'all' ||
+        (model.modelProvider || 'unknown') === actualProviderFilter;
       
-      return matchesSearch && matchesProvider;
+      return matchesSearch && matchesConfiguredProvider && matchesActualProvider;
     });
-  }, [modelSearch, selectedProvider]);
+  }, [availableModels, modelSearch, configuredProviderFilter, actualProviderFilter]);
 
   const handleGenerate = async () => {
     if (!prompt.trim() || loading) return;
@@ -55,8 +102,15 @@ export default function VideoGenerator() {
     setError('');
     setGeneratedVideo(null);
 
+    const selectedModelInfo = availableModels.find((m) => m.id === selectedModel);
+    const effectiveProvider =
+      globalProvider !== 'all'
+        ? globalProvider
+        : selectedModelInfo?.configuredProvider || selectedModelInfo?.provider;
+
     try {
       const response = await generateVideo(prompt, selectedModel, {
+        provider: effectiveProvider,
         duration,
         fps
       });
@@ -96,16 +150,18 @@ export default function VideoGenerator() {
     setSelectedModel(modelId);
     setShowModelSelector(false);
     setModelSearch('');
-    setSelectedProvider('all');
+    setConfiguredProviderFilter(globalProvider || 'all');
+    setActualProviderFilter('all');
   };
 
   const handleCloseModelSelector = () => {
     setShowModelSelector(false);
     setModelSearch('');
-    setSelectedProvider('all');
+    setConfiguredProviderFilter(globalProvider || 'all');
+    setActualProviderFilter('all');
   };
 
-  const selectedModelInfo = models.video.models.find(m => m.id === selectedModel);
+  const selectedModelInfo = availableModels.find((m) => m.id === selectedModel);
 
   return (
     <div className="flex flex-col h-full bg-gray-900 rounded-lg overflow-hidden">
@@ -172,14 +228,30 @@ export default function VideoGenerator() {
               {providers.map((provider) => (
                 <button
                   key={provider}
-                  onClick={() => setSelectedProvider(provider)}
+                  onClick={() => setConfiguredProviderFilter(provider)}
                   className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                    selectedProvider === provider
+                    configuredProviderFilter === provider
                       ? 'bg-indigo-600 text-white'
                       : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
                   }`}
                 >
-                  {provider === 'all' ? 'All' : provider}
+                  {provider === 'all' ? 'All Gateways' : provider}
+                </button>
+              ))}
+            </div>
+
+            <div className="mb-4 flex flex-wrap gap-2">
+              {actualProviders.map((provider) => (
+                <button
+                  key={provider}
+                  onClick={() => setActualProviderFilter(provider)}
+                  className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
+                    actualProviderFilter === provider
+                      ? 'bg-cyan-600 text-white'
+                      : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                  }`}
+                >
+                  {provider === 'all' ? 'All Vendors' : provider}
                 </button>
               ))}
             </div>
@@ -204,7 +276,10 @@ export default function VideoGenerator() {
                   >
                     <div className="flex justify-between items-center">
                       <span className="font-medium">{model.name}</span>
-                      <span className="text-xs px-2 py-0.5 bg-gray-600 rounded">{model.provider}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs px-2 py-0.5 bg-gray-600 rounded">{model.configuredProvider || model.provider}</span>
+                        <span className="text-xs px-2 py-0.5 bg-cyan-700 rounded">{model.modelProvider || 'unknown'}</span>
+                      </div>
                     </div>
                     <span className="text-xs text-gray-400 truncate block mt-1">{model.id}</span>
                   </button>
@@ -213,7 +288,11 @@ export default function VideoGenerator() {
                 <div className="text-center py-8 text-gray-400">
                   <p>No models found matching "{modelSearch}"</p>
                   <button
-                    onClick={() => { setModelSearch(''); setSelectedProvider('all'); }}
+                    onClick={() => {
+                      setModelSearch('');
+                      setConfiguredProviderFilter('all');
+                      setActualProviderFilter('all');
+                    }}
                     className="mt-2 text-indigo-400 hover:text-indigo-300"
                   >
                     Clear filters

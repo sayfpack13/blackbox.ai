@@ -6,6 +6,7 @@ const AppContext = createContext();
 // LocalStorage keys
 const STREAM_ENABLED_KEY = 'blackbox_ai_stream_enabled';
 const SIDEBAR_OPEN_KEY = 'blackbox_ai_sidebar_open';
+const SELECTED_PROVIDER_KEY = 'blackbox_ai_selected_provider';
 const CHAT_HISTORY_KEY = 'blackbox_ai_chat_history';
 const IMAGE_HISTORY_KEY = 'blackbox_ai_image_history';
 const VIDEO_HISTORY_KEY = 'blackbox_ai_video_history';
@@ -32,6 +33,10 @@ const saveToStorage = (key, value) => {
 export function AppProvider({ children }) {
   const [isConfigured, setIsConfigured] = useState(false);
   const [defaultModel, setDefaultModel] = useState('');
+  const [providers, setProviders] = useState([]);
+  const [selectedProvider, setSelectedProvider] = useState(() =>
+    loadFromStorage(SELECTED_PROVIDER_KEY, 'all')
+  );
   const [loading, setLoading] = useState(true);
   const [streamEnabled, setStreamEnabled] = useState(() => 
     loadFromStorage(STREAM_ENABLED_KEY, false)
@@ -63,6 +68,11 @@ export function AppProvider({ children }) {
     saveToStorage(SIDEBAR_OPEN_KEY, sidebarOpen);
   }, [sidebarOpen]);
 
+  // Persist selected provider
+  useEffect(() => {
+    saveToStorage(SELECTED_PROVIDER_KEY, selectedProvider);
+  }, [selectedProvider]);
+
   // Persist chat history
   useEffect(() => {
     saveToStorage(CHAT_HISTORY_KEY, chatHistory);
@@ -83,6 +93,15 @@ export function AppProvider({ children }) {
       const status = await checkApiStatus();
       setIsConfigured(status.configured);
       setDefaultModel(status.defaultModel || 'blackboxai/z-ai/glm-5');
+      const availableProviders = status.providers || [];
+      setProviders(availableProviders);
+
+      const hasSelectedProvider =
+        selectedProvider === 'all' ||
+        availableProviders.some((provider) => provider.id === selectedProvider);
+      if (!hasSelectedProvider) {
+        setSelectedProvider(status.defaultProvider || 'all');
+      }
     } catch (error) {
       console.error('Status check failed:', error);
     } finally {
@@ -98,6 +117,10 @@ export function AppProvider({ children }) {
   // Toggle sidebar
   const toggleSidebar = useCallback(() => {
     setSidebarOpen(prev => !prev);
+  }, []);
+
+  const updateSelectedProvider = useCallback((providerId) => {
+    setSelectedProvider(providerId || 'all');
   }, []);
 
   // ==================== CHAT HISTORY ====================
@@ -211,6 +234,9 @@ export function AppProvider({ children }) {
     setIsConfigured,
     defaultModel,
     setDefaultModel,
+    providers,
+    selectedProvider,
+    setSelectedProvider: updateSelectedProvider,
     loading,
     refreshStatus: checkStatus,
     streamEnabled,

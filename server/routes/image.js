@@ -14,9 +14,11 @@ router.post('/generate', async (req, res) => {
       return res.status(400).json({ error: 'Prompt required' });
     }
     
-    const modelId = model || 'blackboxai/black-forest-labs/flux-schnell';
-    const apiKey = req.config.apiKey;
-    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
+    const modelId = model || req.config.defaultModel;
+    const provider = req.providerContext.provider;
+    const apiKey = req.apiKey;
+    const apiBaseUrl = provider.apiBaseUrl;
+    const timeout = provider.timeout?.image || 120000;
     
     // Blackbox AI uses the chat completions endpoint for image generation
     // The prompt goes in the messages array
@@ -45,7 +47,7 @@ router.post('/generate', async (req, res) => {
           'Authorization': `Bearer ${apiKey}`,
           'Content-Type': 'application/json'
         },
-        timeout: 120000 // 2 minutes timeout for image generation
+        timeout
       }
     );
     
@@ -89,15 +91,22 @@ router.post('/generate', async (req, res) => {
 // Image editing endpoint
 router.post('/edit', async (req, res) => {
   try {
-    const { image, prompt, model } = req.body;
+    const { image, prompt, model, provider: requestedProvider } = req.body;
     
     if (!image || !prompt) {
       return res.status(400).json({ error: 'Image and prompt required' });
     }
     
-    const modelId = model || 'blackboxai/nano-banana/edit';
-    const apiKey = req.config.apiKey;
-    const apiBaseUrl = req.config.apiBaseUrl || 'https://api.blackbox.ai';
+    const modelId = model || req.config.defaultModel;
+    const provider = req.providerContext?.provider;
+
+    if (!provider || (requestedProvider && req.providerContext.providerId !== requestedProvider)) {
+      return res.status(400).json({ error: 'Invalid provider context for image editing' });
+    }
+
+    const apiKey = req.apiKey;
+    const apiBaseUrl = provider.apiBaseUrl;
+    const timeout = provider.timeout?.image || 120000;
     
     // For image editing, we might need to send the image in messages
     const requestData = {
@@ -129,7 +138,7 @@ router.post('/edit', async (req, res) => {
           'Authorization': `Bearer ${apiKey}`,
           'Content-Type': 'application/json'
         },
-        timeout: 120000
+        timeout
       }
     );
     
