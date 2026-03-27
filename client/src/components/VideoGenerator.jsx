@@ -1,10 +1,13 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { generateVideo } from '../services/api';
 import { models } from '../data/models';
 
+// Generate unique video ID
+const generateVideoId = () => `vid_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
 export default function VideoGenerator() {
-  const { isConfigured } = useApp();
+  const { isConfigured, saveVideo } = useApp();
   const [prompt, setPrompt] = useState('');
   const [selectedModel, setSelectedModel] = useState('blackboxai/google/veo-2');
   const [loading, setLoading] = useState(false);
@@ -59,10 +62,15 @@ export default function VideoGenerator() {
       });
 
       if (response.data || response.video || response.url) {
-        setGeneratedVideo({
+        const videoData = {
           url: response.data?.[0]?.url || response.video || response.url,
           id: response.id
-        });
+        };
+        setGeneratedVideo(videoData);
+        
+        // Save to history
+        const videoId = generateVideoId();
+        saveVideo(videoId, prompt, videoData, selectedModel);
       } else if (response.error) {
         setError(response.error);
       } else {

@@ -1,10 +1,34 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { sendChatMessage } from '../services/api';
 import { models } from '../data/models';
 
+// Generate unique chat ID
+const generateChatId = () => `chat_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
+// LocalStorage key for last active chat
+const LAST_CHAT_KEY = 'blackbox_ai_last_chat_id';
+
 export default function Chat() {
-  const { isConfigured, defaultModel } = useApp();
+  const { 
+    isConfigured, 
+    defaultModel, 
+    streamEnabled, 
+    toggleStream,
+    saveChatMessages,
+    getChatMessages,
+    getChatIds
+  } = useApp();
+  
+  const [currentChatId, setCurrentChatId] = useState(() => {
+    // Try to load last active chat from localStorage
+    const lastChatId = localStorage.getItem(LAST_CHAT_KEY);
+    if (lastChatId) {
+      return lastChatId;
+    }
+    // Otherwise get most recent chat or create new
+    return generateChatId();
+  });
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -12,8 +36,61 @@ export default function Chat() {
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
   const [selectedProvider, setSelectedProvider] = useState('all');
+  const [streamingContent, setStreamingContent] = useState('');
+  const [initialized, setInitialized] = useState(false);
   const messagesEndRef = useRef(null);
   const searchInputRef = useRef(null);
+  const inputRef = useRef(null);
+
+  // On initial mount, load the last chat or most recent one
+  useEffect(() => {
+    if (initialized) return;
+    
+    const chatIds = getChatIds();
+    const savedMessages = getChatMessages(currentChatId);
+    
+    // If current chat has messages, use it
+    if (savedMessages.length > 0) {
+      setMessages(savedMessages);
+      setInitialized(true);
+      return;
+    }
+    
+    // If there are existing chats but current one is empty, load the most recent
+    if (chatIds.length > 0 && !getChatMessages(currentChatId).length) {
+      const mostRecentId = chatIds[0];
+      setCurrentChatId(mostRecentId);
+      localStorage.setItem(LAST_CHAT_KEY, mostRecentId);
+    }
+    
+    setInitialized(true);
+  }, [initialized, currentChatId, getChatIds, getChatMessages]);
+
+  // Listen for chat selection from sidebar
+  useEffect(() => {
+    const handleChatSelected = (e) => {
+      const { chatId } = e.detail;
+      if (chatId && chatId !== currentChatId) {
+        setCurrentChatId(chatId);
+      }
+    };
+    
+    window.addEventListener('chatSelected', handleChatSelected);
+    return () => window.removeEventListener('chatSelected', handleChatSelected);
+  }, [currentChatId]);
+
+  // Load messages when switching chats
+  useEffect(() => {
+    const savedMessages = getChatMessages(currentChatId);
+    if (savedMessages.length > 0) {
+      setMessages(savedMessages);
+    } else {
+      setMessages([]);
+    }
+    setStreamingContent('');
+    // Save as last active chat
+    localStorage.setItem(LAST_CHAT_KEY, currentChatId);
+  }, [currentChatId, getChatMessages]);
 
   useEffect(() => {
     setSelectedModel(defaultModel);
@@ -21,7 +98,14 @@ export default function Chat() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [messages, streamingContent]);
+
+  // Focus input when AI response completes
+  useEffect(() => {
+    if (!loading && inputRef.current) {
+      inputRef.current.focus();
+    }
+  }, [loading]);
 
   // Focus search input when modal opens
   useEffect(() => {
@@ -54,29 +138,62 @@ export default function Chat() {
     if (!input.trim() || loading) return;
 
     const userMessage = { role: 'user', content: input };
-    setMessages(prev => [...prev, userMessage]);
+    const newMessages = [...messages, userMessage];
+    setMessages(newMessages);
     setInput('');
     setLoading(true);
+    setStreamingContent('');
 
     try {
-      const response = await sendChatMessage(
-        [...messages, userMessage],
-        selectedModel,
-        { temperature: 0.7, maxTokens: 2048 }
-      );
+      if (streamEnabled) {
+        // Streaming mode
+        let fullContent = '';
+        await sendChatMessage(
+          newMessages,
+          selectedModel,
+          { 
+            temperature: 0.7, 
+            maxTokens: 2048,
+            stream: true,
+            onChunk: (chunk) => {
+              fullContent += chunk;
+              setStreamingContent(fullContent);
+            }
+          }
+        );
 
-      if (response.choices && response.choices[0]) {
         const assistantMessage = {
           role: 'assistant',
-          content: response.choices[0].message.content
+          content: fullContent
         };
-        setMessages(prev => [...prev, assistantMessage]);
-      } else if (response.error) {
-        setMessages(prev => [...prev, {
-          role: 'assistant',
-          content: `Error: ${response.error}`,
-          isError: true
-        }]);
+        const finalMessages = [...newMessages, assistantMessage];
+        setMessages(finalMessages);
+        saveChatMessages(currentChatId, finalMessages);
+        setStreamingContent('');
+      } else {
+        // Non-streaming mode
+        const response = await sendChatMessage(
+          newMessages,
+          selectedModel,
+          { temperature: 0.7, maxTokens: 2048 }
+        );
+
+        if (response.choices && response.choices[0]) {
+          const assistantMessage = {
+            role: 'assistant',
+            content: response.choices[0].message.content
+          };
+          const finalMessages = [...newMessages, assistantMessage];
+          setMessages(finalMessages);
+          saveChatMessages(currentChatId, finalMessages);
+        } else if (response.error) {
+          const errorMessage = {
+            role: 'assistant',
+            content: `Error: ${response.error}`,
+            isError: true
+          };
+          setMessages(prev => [...prev, errorMessage]);
+        }
       }
     } catch (error) {
       setMessages(prev => [...prev, {
@@ -88,6 +205,15 @@ export default function Chat() {
       setLoading(false);
     }
   };
+
+  // Start a new chat
+  const handleNewChat = useCallback(() => {
+    const newChatId = generateChatId();
+    setCurrentChatId(newChatId);
+    setMessages([]);
+    setStreamingContent('');
+    localStorage.setItem(LAST_CHAT_KEY, newChatId);
+  }, []);
 
   const handleKeyPress = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -112,21 +238,50 @@ export default function Chat() {
   const selectedModelInfo = models.chat.models.find(m => m.id === selectedModel);
 
   return (
-    <div className="flex flex-col h-full bg-gray-900 rounded-lg overflow-hidden">
+    <div className="flex flex-col h-full bg-gray-900 rounded-lg overflow-hidden relative">
       {/* Header */}
-      <div className="flex items-center justify-between p-4 border-b border-gray-700">
+      <div className="flex items-center justify-between p-4 border-b border-gray-700 flex-shrink-0">
         <div>
           <h2 className="text-xl font-semibold text-white">Chat</h2>
           <p className="text-sm text-gray-400">
             Model: {selectedModelInfo?.name || 'Select a model'}
           </p>
         </div>
-        <button
-          onClick={() => setShowModelSelector(!showModelSelector)}
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-        >
-          Change Model
-        </button>
+        <div className="flex items-center gap-3">
+          {/* Stream Toggle */}
+          <div className="flex items-center gap-2 px-3 py-1.5 bg-gray-800 rounded-lg">
+            <span className="text-sm text-gray-400">Stream</span>
+            <button
+              onClick={toggleStream}
+              className={`relative w-10 h-5 rounded-full transition-colors ${
+                streamEnabled ? 'bg-blue-600' : 'bg-gray-600'
+              }`}
+              title={streamEnabled ? 'Streaming enabled' : 'Streaming disabled'}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full transition-transform ${
+                  streamEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+          <button
+            onClick={handleNewChat}
+            className="px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg transition-colors flex items-center gap-1"
+            title="New Chat"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+            </svg>
+            <span className="hidden sm:inline">New</span>
+          </button>
+          <button
+            onClick={() => setShowModelSelector(!showModelSelector)}
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+          >
+            Change Model
+          </button>
+        </div>
       </div>
 
       {/* Model Selector Dropdown */}
@@ -285,7 +440,17 @@ export default function Chat() {
           </div>
         ))}
         
-        {loading && (
+        {/* Streaming content */}
+        {streamEnabled && loading && streamingContent && (
+          <div className="flex justify-start">
+            <div className="max-w-[80%] p-3 rounded-lg bg-gray-700 text-gray-200">
+              <p className="whitespace-pre-wrap">{streamingContent}</p>
+              <span className="inline-block w-2 h-4 bg-blue-400 animate-pulse ml-1" />
+            </div>
+          </div>
+        )}
+        
+        {loading && !streamingContent && (
           <div className="flex justify-start">
             <div className="bg-gray-700 text-gray-400 p-3 rounded-lg">
               <span className="animate-pulse">Thinking...</span>
@@ -297,9 +462,10 @@ export default function Chat() {
       </div>
 
       {/* Input */}
-      <div className="p-4 border-t border-gray-700">
+      <div className="p-4 border-t border-gray-700 flex-shrink-0">
         <div className="flex gap-2">
           <textarea
+            ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyPress={handleKeyPress}

@@ -1,10 +1,13 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { generateImage } from '../services/api';
 import { models } from '../data/models';
 
+// Generate unique image ID
+const generateImageId = () => `img_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
 export default function ImageGenerator() {
-  const { isConfigured } = useApp();
+  const { isConfigured, saveImage } = useApp();
   const [prompt, setPrompt] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
   const [selectedModel, setSelectedModel] = useState('blackboxai/black-forest-labs/flux-schnell');
@@ -61,10 +64,15 @@ export default function ImageGenerator() {
       });
 
       if (response.data || response.image || response.url) {
-        setGeneratedImage({
+        const imageData = {
           url: response.data?.[0]?.url || response.image || response.url,
           revisedPrompt: response.data?.[0]?.revised_prompt || prompt
-        });
+        };
+        setGeneratedImage(imageData);
+        
+        // Save to history
+        const imageId = generateImageId();
+        saveImage(imageId, prompt, imageData, selectedModel);
       } else if (response.error) {
         setError(response.error);
       } else {

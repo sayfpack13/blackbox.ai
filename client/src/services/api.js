@@ -97,15 +97,54 @@ export const updateConfig = async (config) => {
 export const verifyAdmin = loginAdmin;
 
 export const sendChatMessage = async (messages, model, options = {}) => {
+  const { stream, onChunk, ...restOptions } = options;
+
   const response = await fetch(`${API_BASE_URL}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       messages,
       model,
-      ...options
+      stream: stream || false,
+      ...restOptions
     })
   });
+
+  if (stream && onChunk) {
+    // Handle streaming response
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let result = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      const chunk = decoder.decode(value);
+      const lines = chunk.split('\n');
+
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          const data = line.slice(6);
+          if (data === '[DONE]') {
+            return { choices: [{ message: { content: result } }] };
+          }
+          try {
+            const parsed = JSON.parse(data);
+            const content = parsed.choices?.[0]?.delta?.content;
+            if (content) {
+              result += content;
+              onChunk(content);
+            }
+          } catch {
+            // Skip invalid JSON
+          }
+        }
+      }
+    }
+    return { choices: [{ message: { content: result } }] };
+  }
+
   return await response.json();
 };
 
