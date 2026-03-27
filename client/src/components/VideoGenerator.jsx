@@ -6,7 +6,7 @@ import { generateVideo, getModels } from '../services/api';
 const generateVideoId = () => `vid_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
 export default function VideoGenerator() {
-  const { isConfigured, saveVideo, selectedProvider: globalProvider } = useApp();
+  const { isConfigured, saveVideo, providers } = useApp();
   const [prompt, setPrompt] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [availableModels, setAvailableModels] = useState([]);
@@ -29,23 +29,7 @@ export default function VideoGenerator() {
     }
   }, [showModelSelector]);
 
-  useEffect(() => {
-    setConfiguredProviderFilter(globalProvider || 'all');
-  }, [globalProvider]);
-
-  useEffect(() => {
-    if (globalProvider === 'all') return;
-    const selected = availableModels.find((model) => model.id === selectedModel);
-    if ((selected?.configuredProvider || selected?.provider) === globalProvider) return;
-
-    const fallback = availableModels.find(
-      (model) => (model.configuredProvider || model.provider) === globalProvider
-    );
-    if (fallback) {
-      setSelectedModel(fallback.id);
-    }
-  }, [globalProvider, availableModels, selectedModel]);
-
+  // Load models on mount
   useEffect(() => {
     const loadVideoModels = async () => {
       try {
@@ -64,11 +48,10 @@ export default function VideoGenerator() {
     loadVideoModels();
   }, []);
 
-  // Get unique providers
-  const providers = useMemo(() => {
-    const uniqueProviders = [...new Set(availableModels.map((m) => m.configuredProvider || m.provider))];
-    return ['all', ...uniqueProviders.sort()];
-  }, [availableModels]);
+  // Gateway providers from AppContext (these are the configured gateways)
+  const gatewayProviders = useMemo(() => {
+    return ['all', ...providers.map((p) => p.id).sort()];
+  }, [providers]);
 
   const actualProviders = useMemo(() => {
     const uniqueProviders = [...new Set(availableModels.map((m) => m.modelProvider || 'unknown'))];
@@ -104,8 +87,8 @@ export default function VideoGenerator() {
 
     const selectedModelInfo = availableModels.find((m) => m.id === selectedModel);
     const effectiveProvider =
-      globalProvider !== 'all'
-        ? globalProvider
+      configuredProviderFilter !== 'all'
+        ? configuredProviderFilter
         : selectedModelInfo?.configuredProvider || selectedModelInfo?.provider;
 
     try {
@@ -150,14 +133,13 @@ export default function VideoGenerator() {
     setSelectedModel(modelId);
     setShowModelSelector(false);
     setModelSearch('');
-    setConfiguredProviderFilter(globalProvider || 'all');
     setActualProviderFilter('all');
   };
 
   const handleCloseModelSelector = () => {
     setShowModelSelector(false);
     setModelSearch('');
-    setConfiguredProviderFilter(globalProvider || 'all');
+    setConfiguredProviderFilter('all');
     setActualProviderFilter('all');
   };
 
@@ -225,7 +207,7 @@ export default function VideoGenerator() {
             
             {/* Provider Filter */}
             <div className="mb-4 flex flex-wrap gap-2">
-              {providers.map((provider) => (
+              {gatewayProviders.map((provider) => (
                 <button
                   key={provider}
                   onClick={() => setConfiguredProviderFilter(provider)}
@@ -235,7 +217,7 @@ export default function VideoGenerator() {
                       : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
                   }`}
                 >
-                  {provider === 'all' ? 'All Gateways' : provider}
+                  {provider === 'all' ? 'All Gateways' : providers.find(p => p.id === provider)?.name || provider}
                 </button>
               ))}
             </div>
@@ -266,7 +248,7 @@ export default function VideoGenerator() {
               {filteredModels.length > 0 ? (
                 filteredModels.map((model) => (
                   <button
-                    key={model.id}
+                    key={model.uniqueKey || model.id}
                     onClick={() => handleModelSelect(model.id)}
                     className={`p-3 rounded-lg text-left transition-colors ${
                       selectedModel === model.id

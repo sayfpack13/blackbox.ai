@@ -93,6 +93,15 @@ export const updateConfig = async (config) => {
   return await response.json();
 };
 
+// Test provider connection (requires JWT)
+export const testProviderConnection = async (providerId) => {
+  const response = await authFetch(`${API_BASE_URL}/config/test`, {
+    method: 'POST',
+    body: JSON.stringify({ providerId })
+  });
+  return await response.json();
+};
+
 // Legacy functions for backwards compatibility
 export const verifyAdmin = loginAdmin;
 

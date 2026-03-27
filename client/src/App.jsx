@@ -11,7 +11,7 @@ import { getToken } from './services/api';
 function AppContent() {
   const [showAdmin, setShowAdmin] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const { sidebarOpen, toggleSidebar, providers, selectedProvider, setSelectedProvider } = useApp();
+  const { sidebarOpen, toggleSidebar } = useApp();
 
   // Check auth status on mount
   useEffect(() => {
@@ -48,20 +48,6 @@ function AppContent() {
 
           {/* Admin Button */}
           <div className="flex items-center gap-2">
-            <select
-              value={selectedProvider}
-              onChange={(e) => setSelectedProvider(e.target.value)}
-              className="bg-gray-800 border border-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              title="Global provider selector"
-            >
-              <option value="all">All Providers</option>
-              {providers.map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {provider.name}
-                </option>
-              ))}
-            </select>
-
             <button
               onClick={() => setShowAdmin(true)}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg transition-colors ${

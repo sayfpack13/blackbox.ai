@@ -2,6 +2,7 @@ import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import fs from 'fs/promises';
 import { normalizeConfig, maskSecret, isProviderConfigured } from '../utils/config.js';
+import axios from 'axios';
 
 const router = express.Router();
 
@@ -29,6 +30,48 @@ router.get('/get', requireAuth, async (req, res) => {
   } catch (error) {
     console.error('Config get error:', error);
     res.status(500).json({ error: 'Failed to get configuration' });
+  }
+});
+
+// Test provider connection (requires JWT auth)
+router.post('/test', requireAuth, async (req, res) => {
+  try {
+    const { providerId } = req.body;
+    const provider = req.config.providers?.[providerId];
+
+    if (!provider) {
+      return res.status(404).json({ error: 'Provider not found' });
+    }
+
+    if (!provider.apiKey || !provider.apiBaseUrl) {
+      return res.json({ 
+        success: false, 
+        error: 'API key or URL not configured' 
+      });
+    }
+
+    // Test connection by fetching models
+    const response = await axios.get(`${provider.apiBaseUrl}/models`, {
+      headers: {
+        'Authorization': `Bearer ${provider.apiKey}`
+      },
+      timeout: 10000
+    });
+
+    res.json({ 
+      success: true, 
+      message: 'Connection successful',
+      modelsCount: response.data?.data?.length || 0
+    });
+  } catch (error) {
+    const errorMessage = error.response?.data?.error?.message || 
+                         error.response?.data?.error || 
+                         error.message || 
+                         'Connection failed';
+    res.json({ 
+      success: false, 
+      error: errorMessage 
+    });
   }
 });
 

@@ -45,6 +45,13 @@ function parseLine(line, providerId) {
 
   if (!modelId) return null;
 
+  // Ensure model ID is unique per provider by prepending provider if not already prefixed
+  const gatewayPrefixes = ['blackboxai/', 'blackbox/', 'chutes/', 'nanogpt/'];
+  const hasPrefix = gatewayPrefixes.some((prefix) => modelId.toLowerCase().startsWith(prefix));
+  
+  // Use the full model ID as-is (with gateway prefix if present)
+  // For unprefixed models, they will be duplicated across providers but filtered by provider
+
   const categories = categoryPart
     .split(',')
     .map((item) => item.trim().toLowerCase())
@@ -54,8 +61,12 @@ function parseLine(line, providerId) {
     categories.push('chat');
   }
 
+  // Create a unique key combining provider and model ID for React rendering
+  const uniqueKey = `${providerId}:${modelId}`;
+
   return {
     id: modelId,
+    uniqueKey,
     name: explicitName || prettifyName(modelId),
     provider: providerId,
     configuredProvider: providerId,
